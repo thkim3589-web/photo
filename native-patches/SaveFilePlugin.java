@@ -2,8 +2,13 @@ package com.thkim.photo;
 
 import android.app.Activity;
 import android.content.ContentResolver;
+import android.content.ContentValues;
 import android.content.Intent;
+import android.database.Cursor;
 import android.net.Uri;
+import android.os.Build;
+import android.os.Environment;
+import android.provider.MediaStore;
 import android.util.Base64;
 
 import androidx.activity.result.ActivityResult;
@@ -136,6 +141,9 @@ public class SaveFilePlugin extends Plugin {
     private OutputStream pendingCacheOut = null;
     private File pendingCacheFile = null;
     private String pendingMime = "application/octet-stream";
+    // 자동 저장(MediaStore) 중인 파일 — 실패하면 지운다
+    private Uri pendingUri = null;
+    private String pendingFolderLabel = "";
 
     private void closePending(boolean deleteCache) {
         try { if (pendingOut != null) pendingOut.close(); } catch (Exception ignore) {}
@@ -144,6 +152,73 @@ public class SaveFilePlugin extends Plugin {
         pendingOut = null;
         pendingCacheOut = null;
         pendingCacheFile = null;
+        if (pendingUri != null) {
+            if (deleteCache) {
+                try { getContext().getContentResolver().delete(pendingUri, null, null); } catch (Exception ignore) {}
+            }
+            pendingUri = null;
+        }
+    }
+
+    // 공유하기용 복사본(앱 cache) 준비 — 실패해도 저장 자체는 계속 진행
+    private void prepareCacheCopy(String rawName) {
+        try {
+            String name = rawName.replaceAll("[\\\\/:*?\"<>|]", "_");
+            File dir = new File(getContext().getCacheDir(), "shared");
+            if (!dir.exists()) dir.mkdirs();
+            File[] old = dir.listFiles();
+            if (old != null) for (File f : old) f.delete();
+            pendingCacheFile = new File(dir, name);
+            pendingCacheOut = new FileOutputStream(pendingCacheFile);
+        } catch (Exception e) {
+            pendingCacheOut = null;
+            pendingCacheFile = null;
+        }
+    }
+
+    // 저장 창 없이 "다운로드/<folder>/" 에 바로 저장 (Android 10 이상, 폴더는 자동 생성)
+    @PluginMethod
+    public void beginSaveAuto(PluginCall call) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            call.reject("UNSUPPORTED: Android 10 미만은 저장 위치 선택 창을 사용합니다.");
+            return;
+        }
+        String filename = call.getString("filename", "저장파일").replaceAll("[\\\\/:*?\"<>|]", "_");
+        String mimeType = call.getString("mimeType", "application/octet-stream");
+        String folder = call.getString("folder", "").replaceAll("[\\\\:*?\"<>|]", "_").replace("..", "_");
+        while (folder.startsWith("/")) folder = folder.substring(1);
+        while (folder.endsWith("/")) folder = folder.substring(0, folder.length() - 1);
+        try {
+            closePending(true);
+            ContentResolver resolver = getContext().getContentResolver();
+            ContentValues values = new ContentValues();
+            values.put(MediaStore.MediaColumns.DISPLAY_NAME, filename);
+            values.put(MediaStore.MediaColumns.MIME_TYPE, mimeType);
+            values.put(MediaStore.MediaColumns.RELATIVE_PATH,
+                    Environment.DIRECTORY_DOWNLOADS + (folder.isEmpty() ? "" : "/" + folder));
+            values.put(MediaStore.MediaColumns.IS_PENDING, 1);
+            Uri uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+            if (uri == null) {
+                call.reject("저장 위치를 만들 수 없습니다.");
+                return;
+            }
+            pendingUri = uri;
+            pendingOut = resolver.openOutputStream(uri);
+            if (pendingOut == null) {
+                closePending(true);
+                call.reject("출력 스트림을 열 수 없습니다.");
+                return;
+            }
+            pendingMime = mimeType;
+            pendingFolderLabel = "다운로드" + (folder.isEmpty() ? "" : "/" + folder);
+            prepareCacheCopy(filename);
+            JSObject ret = new JSObject();
+            ret.put("path", pendingFolderLabel + "/" + filename);
+            call.resolve(ret);
+        } catch (Exception e) {
+            closePending(true);
+            call.reject("저장 시작 실패: " + e.getMessage());
+        }
     }
 
     @PluginMethod
@@ -229,14 +304,29 @@ public class SaveFilePlugin extends Plugin {
             if (pendingOut != null) { pendingOut.flush(); }
             File done = pendingCacheFile;
             boolean cacheOk = pendingCacheOut != null;
+            Uri doneUri = pendingUri;
+            pendingUri = null; // 아래 closePending(false)에서 지워지지 않게 분리
+            String folderLabel = pendingFolderLabel;
             closePending(false);
+            JSObject ret = new JSObject();
+            if (doneUri != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ContentResolver resolver = getContext().getContentResolver();
+                ContentValues cv = new ContentValues();
+                cv.put(MediaStore.MediaColumns.IS_PENDING, 0);
+                resolver.update(doneUri, cv, null, null);
+                String actualName = null;
+                try (Cursor c = resolver.query(doneUri, new String[]{MediaStore.MediaColumns.DISPLAY_NAME}, null, null, null)) {
+                    if (c != null && c.moveToFirst()) actualName = c.getString(0);
+                } catch (Exception ignore) {}
+                if (actualName != null) ret.put("path", folderLabel + "/" + actualName);
+            }
             if (cacheOk && done != null && done.exists()) {
                 lastSharedFile = done;
                 lastSharedMime = pendingMime;
             } else {
                 lastSharedFile = null;
             }
-            call.resolve();
+            call.resolve(ret);
         } catch (Exception e) {
             closePending(true);
             call.reject("저장 마무리 실패: " + e.getMessage());

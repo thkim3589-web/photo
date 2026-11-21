@@ -35,7 +35,25 @@
   window.addEventListener("load", function () {
     if (!isNativeApp()) return; // 브라우저/PWA는 손대지 않음
     const originalSaveAs = window.saveAs;
+    // 저장 완료 안내(저장창이 없는 자동 저장에서는 어디에 저장됐는지 알려준다)
+    function showSavedToast(path) {
+      try {
+        const old = document.getElementById("savedToast");
+        if (old) old.remove();
+        const t = document.createElement("div");
+        t.id = "savedToast";
+        t.style.cssText = "position:fixed;left:12px;right:12px;bottom:calc(env(safe-area-inset-bottom,0px) + 24px);z-index:2147483000;background:#0b3d91;color:#fff;border-radius:12px;padding:11px 14px;font-size:13px;line-height:1.45;box-shadow:0 6px 20px rgba(0,0,0,.35);word-break:break-all;";
+        t.textContent = "✅ 저장되었습니다\n" + path;
+        t.style.whiteSpace = "pre-line";
+        document.body.appendChild(t);
+        setTimeout(function () { if (t.parentNode) t.remove(); }, 6000);
+        t.addEventListener("click", function () { t.remove(); });
+      } catch (e) {}
+    }
     window.saveAs = async function (blobOrContent, filename) {
+      // 저장 종류: 공정자료(⬇️ 다운로드) / 사진대장(그 외 엑셀저장·ZIP)
+      const saveKind = window.__saveKind || "photo";
+      window.__saveKind = null;
       try {
         const blob = (blobOrContent instanceof Blob)
           ? blobOrContent
@@ -45,7 +63,20 @@
         const safeName = String(filename || "저장파일").replace(/[\\/:*?"<>|]/g, "_");
         const mime = guessMimeType(safeName);
         // 대용량 파일도 안전하게: 조각(약 768KB)으로 나눠서 네이티브로 전달
-        await SaveFile.beginSave({ filename: safeName, mimeType: mime });
+        // 기본: 다운로드/지중표시기_올해/공정자료 또는 사진대장 폴더에 바로 저장 (설정에서 '직접 선택'으로 변경 가능)
+        let askMode = false;
+        try { askMode = (localStorage.getItem("saveMode") === "ask"); } catch (e0) {}
+        let autoStarted = false;
+        if (!askMode) {
+          try {
+            const folder = "지중표시기_" + new Date().getFullYear() + "/" + (saveKind === "process" ? "공정자료" : "사진대장");
+            await SaveFile.beginSaveAuto({ filename: safeName, mimeType: mime, folder: folder });
+            autoStarted = true;
+          } catch (eAuto) {
+            autoStarted = false; // 자동 저장이 안 되는 기기(안드로이드 9 이하 등)는 저장 위치 선택 창으로
+          }
+        }
+        if (!autoStarted) await SaveFile.beginSave({ filename: safeName, mimeType: mime });
         try {
           const CHUNK = 3 * 256 * 1024; // 3의 배수 바이트 단위
           const total = blob.size;
@@ -56,7 +87,8 @@
               showStatus("파일 저장 중... " + Math.min(100, Math.round((off + CHUNK) * 100 / total)) + "%");
             }
           }
-          await SaveFile.finishSave();
+          const done = await SaveFile.finishSave();
+          if (autoStarted && done && done.path) showSavedToast(done.path);
         } catch (werr) {
           try { await SaveFile.abortSave(); } catch (e3) {}
           throw werr;
@@ -177,6 +209,7 @@ const CHANGELOG_LATEST = [
   { id: 56, text: "이미 완료된 건의 기존/신설/심도부족/락카 수량을 바꾸면 '값만 수정'과 '새 작업으로 기록' 중 선택 (값만 수정 시 공사/Eng/완료일 유지)" },
   { id: 57, text: "같은 건을 연달아 두 번 적용하면 엑셀 수량이 0으로 지워지던 문제 수정 (이미 적용한 건이고 수량이 모두 0이면 적용 차단 후 안내), 유실 0으로 점검할 때 기존 유실 수량을 0으로 덮어쓰지 않도록 수정" },
   { id: 58, text: "보안 강화: 입력값을 화면에 넣는 방식 정리(XSS), 사진 ID 난수 방식 변경, 디버그 로그 제거, 엑셀/압축 라이브러리를 외부 CDN 대신 앱에 포함(오프라인에서도 동작), APK 디버그·백업 허용 해제, 서명 키 교체" },
+  { id: 59, text: "[APK 전용] 파일 저장을 다운로드/지중표시기_올해/공정자료·사진대장 폴더에 창 없이 자동 저장 (⚙️ 설정에서 '직접 선택'으로 변경 가능), 저장 후 저장 위치 안내 표시" },
 ];
 
 function showUpdateNotes(notes){
@@ -1144,7 +1177,7 @@ try{
     </div>
     <div class="g-flow-step">
       <div class="g-icon-col"><div class="g-icon" style="background:#e8fafc;">⬇️</div></div>
-      <div class="g-body"><h4>⑤ 다운로드 / 엑셀저장</h4><p>모든 건을 적용한 뒤 마지막에 한 번, 최종 파일을 저장합니다. 저장 위치를 고르는 창이 뜹니다.</p></div>
+      <div class="g-body"><h4>⑤ 다운로드 / 엑셀저장</h4><p>모든 건을 적용한 뒤 마지막에 한 번, 최종 파일을 저장합니다. 기본은 다운로드 폴더의 올해 폴더에 자동 저장되고, 설정에서 저장 위치를 직접 고르게 바꿀 수 있습니다.</p></div>
     </div>
 
     <div class="g-section-title"><span class="n">2</span>공정파일 불러오기</div>
@@ -1193,12 +1226,12 @@ try{
     <div class="g-section-sub">파일을 저장하고 전달하는 방법</div>
     <table class="g-table">
       <tr><th>버튼</th><th>하는 일</th></tr>
-      <tr><td style="white-space:nowrap;">📗 엑셀저장</td><td>작업 중인 내용을 엑셀로 저장 (저장 위치 선택 창)</td></tr>
-      <tr><td style="white-space:nowrap;">⬇️ 다운로드</td><td>불러온 공정파일에 입력 내용을 반영해 저장</td></tr>
+      <tr><td style="white-space:nowrap;">📗 엑셀저장</td><td>작업 중인 내용을 엑셀로 저장 (사진대장 폴더)</td></tr>
+      <tr><td style="white-space:nowrap;">⬇️ 다운로드</td><td>불러온 공정파일에 입력 내용을 반영해 저장 (공정자료 폴더)</td></tr>
       <tr><td style="white-space:nowrap;">📤 공유하기</td><td>방금 저장한 파일을 카카오톡·네이버 등으로 전달</td></tr>
-      <tr><td style="white-space:nowrap;">📁 ZIP 압축</td><td>사진을 폴더별로 묶어 한 파일로 저장</td></tr>
+      <tr><td style="white-space:nowrap;">📁 ZIP 압축</td><td>사진을 폴더별로 묶어 한 파일로 저장 (사진대장 폴더)</td></tr>
     </table>
-    <div class="g-callout">💡&nbsp;<span>공유하기는 <b>먼저 저장을 한 뒤</b> 누르세요. 가장 최근에 저장한 파일이 전달됩니다. 파일명 끝의 날짜·시간은 설정에서 바꿀 수 있습니다.</span></div>
+    <div class="g-callout">💡&nbsp;<span>공유하기는 <b>먼저 저장을 한 뒤</b> 누르세요. 가장 최근에 저장한 파일이 전달됩니다. 파일은 <b>다운로드/지중표시기_올해/공정자료·사진대장</b> 폴더에 자동으로 저장되고(⬇️ 다운로드 → 공정자료, 엑셀저장·ZIP → 사진대장), 파일명 끝의 날짜·시간과 저장 방식은 설정에서 바꿀 수 있습니다.</span></div>
 
     <div class="g-section-title"><span class="n">5</span>⚙️ 설정 · 업데이트</div>
     <div class="g-section-sub">자주 쓰지 않는 기능은 설정창에 모았습니다</div>
@@ -3856,6 +3889,7 @@ document.addEventListener("DOMContentLoaded", () => {
           });
         }
 
+        window.__saveKind = "process"; // 공정자료 폴더로 저장
         saveAs(blob, withDateTimeSuffix(workingState.fileName));
       } catch (err) {
         alert("다운로드 오류: " + err.message);
@@ -4185,6 +4219,14 @@ document.addEventListener("DOMContentLoaded",function(){
     <div id="nameModeExample" style="font-size:11px;color:#0b3d91;margin-top:6px;word-break:break-all;"></div>
     <div style="font-size:10px;color:#888;margin-top:3px;line-height:1.4;">⬇️ 다운로드로 저장하는 엑셀 파일명에 적용됩니다. 이미 붙어 있던 날짜는 지우고 새로 한 번만 붙입니다.</div>
 
+    <div style="font-size:12px;font-weight:700;color:#666;margin:14px 0 6px;">💾 파일 저장 방식 (APK 앱)</div>
+    <div id="saveModeGroup" style="display:flex;gap:6px;">
+      <button type="button" class="st-save" data-mode="auto" style="flex:1;padding:9px 2px;border:2px solid #d0d5dd;border-radius:10px;background:#fff;font-size:12px;font-weight:700;">자동 폴더 저장<br><span style="font-weight:400;font-size:10px;">창 없이 바로</span></button>
+      <button type="button" class="st-save" data-mode="ask" style="flex:1;padding:9px 2px;border:2px solid #d0d5dd;border-radius:10px;background:#fff;font-size:12px;font-weight:700;">직접 선택<br><span style="font-weight:400;font-size:10px;">매번 저장 창</span></button>
+    </div>
+    <div id="saveModeExample" style="font-size:11px;color:#0b3d91;margin-top:6px;word-break:break-all;line-height:1.5;"></div>
+    <div style="font-size:10px;color:#888;margin-top:3px;line-height:1.4;">자동 저장은 폰의 <b>다운로드</b> 폴더 안에 올해 폴더를 만들고, ⬇️ 다운로드는 <b>공정자료</b>, 📗 엑셀저장·📁 ZIP은 <b>사진대장</b> 폴더에 저장합니다. (안드로이드 10 이상)</div>
+
     <div style="font-size:12px;font-weight:700;color:#666;margin:14px 0 6px;">📖 도움말</div>
     <div style="display:flex;gap:6px;">
       <button type="button" id="stGuide" class="st-btn" style="flex:1;padding:10px;border:none;border-radius:10px;background:#e8f0fe;color:#0b3d91;font-weight:700;font-size:13px;">사용 안내</button>
@@ -4242,6 +4284,28 @@ document.addEventListener("DOMContentLoaded",function(){
     const ex = document.getElementById("nameModeExample");
     if (ex && window.__withDateTimeSuffix) ex.textContent = "예) " + window.__withDateTimeSuffix("공정파일.xlsx");
   }
+  function getSaveMode() {
+    let v = null;
+    try { v = localStorage.getItem("saveMode"); } catch (e) {}
+    return v === "ask" ? "ask" : "auto";
+  }
+  function paintSave() {
+    const cur = getSaveMode();
+    document.querySelectorAll(".st-save").forEach(function (b) {
+      const on = b.dataset.mode === cur;
+      b.style.borderColor = on ? "#0b5ed7" : "#d0d5dd";
+      b.style.background = on ? "#e8f0fe" : "#fff";
+      b.style.color = on ? "#0b3d91" : "#333";
+    });
+    const ex = document.getElementById("saveModeExample");
+    if (ex) {
+      const y = new Date().getFullYear();
+      ex.textContent = cur === "auto"
+        ? "📂 다운로드/지중표시기_" + y + "/공정자료\n📂 다운로드/지중표시기_" + y + "/사진대장"
+        : "저장할 때마다 위치를 직접 고릅니다.";
+      ex.style.whiteSpace = "pre-line";
+    }
+  }
   function versionText() {
     const bd = document.getElementById("appVersionBadge");
     const t = bd ? bd.textContent.trim().replace(/^버전\s*:?\s*/, "") : "";
@@ -4254,6 +4318,7 @@ document.addEventListener("DOMContentLoaded",function(){
   function openSettings() {
     paintSize();
     paintName();
+    paintSave();
     document.getElementById("stVersion").textContent = versionText();
     document.getElementById("settingsOverlay").style.display = "flex";
   }
@@ -4270,6 +4335,12 @@ document.addEventListener("DOMContentLoaded",function(){
       b.addEventListener("click", function () {
         try { localStorage.setItem("photoSizeLevel", b.dataset.level); } catch (e) {}
         paintSize();
+      });
+    });
+    document.querySelectorAll(".st-save").forEach(function (b) {
+      b.addEventListener("click", function () {
+        try { localStorage.setItem("saveMode", b.dataset.mode); } catch (e) {}
+        paintSave();
       });
     });
     document.querySelectorAll(".st-name").forEach(function (b) {
