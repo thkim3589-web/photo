@@ -210,6 +210,8 @@ const CHANGELOG_LATEST = [
   { id: 57, text: "같은 건을 연달아 두 번 적용하면 엑셀 수량이 0으로 지워지던 문제 수정 (이미 적용한 건이고 수량이 모두 0이면 적용 차단 후 안내), 유실 0으로 점검할 때 기존 유실 수량을 0으로 덮어쓰지 않도록 수정" },
   { id: 58, text: "보안 강화: 입력값을 화면에 넣는 방식 정리(XSS), 사진 ID 난수 방식 변경, 디버그 로그 제거, 엑셀/압축 라이브러리를 외부 CDN 대신 앱에 포함(오프라인에서도 동작), APK 디버그·백업 허용 해제, 서명 키 교체" },
   { id: 59, text: "[APK 전용] 파일 저장을 다운로드/지중표시기_올해/공정자료·사진대장 폴더에 창 없이 자동 저장 (⚙️ 설정에서 '직접 선택'으로 변경 가능), 저장 후 저장 위치 안내 표시" },
+  { id: 60, text: "설정에 ENG 번호 직접 입력(공사/현행화) 추가 — 공정파일 \"ENG번호\" 시트에 이번 달 번호가 없을 때 입력한 번호를 Eng 번호에 기록 (입력한 달에만 유효)" },
+  { id: 61, text: "설정에 입력한 ENG 번호를 공정파일 \"ENG번호\" 시트(이번 달 행의 공사/현행화 칸)에도 함께 기록 — 이미 값이 있는 칸은 덮어쓰지 않고, 이번 달 행이 없으면 새 행 추가" },
 ];
 
 function showUpdateNotes(notes){
@@ -3196,20 +3198,83 @@ document.addEventListener("DOMContentLoaded", () => {
     return null;
   }
 
+  // 설정에서 직접 입력한 ENG 번호 (입력한 달에만 유효 — 달이 바뀌면 이전 번호는 쓰지 않는다)
+  function getManualEngNo(monthLabel, isConstruction) {
+    try {
+      const o = JSON.parse(localStorage.getItem("engManual") || "null");
+      if (!o || o.m !== monthLabel) return null;
+      const v = String(isConstruction ? (o.c || "") : (o.u || "")).trim();
+      return v || null;
+    } catch (e) { return null; }
+  }
+  // 설정에 입력한 이번 달 ENG 번호를 공정파일 "ENG번호" 시트(C열 월 / D열 공사 / E열 현행화)에도 기록한다
+  // 이미 값이 있는 칸은 덮어쓰지 않고, 이번 달 행이 없으면 아래에 새 행을 추가한다
+  function syncEngSheet(workbook, monthLabel) {
+    try {
+      const mc = getManualEngNo(monthLabel, true), mu = getManualEngNo(monthLabel, false);
+      if (!mc && !mu) return;
+      const ws = workbook.worksheets.find((w) => w.name.trim() === "ENG번호");
+      if (!ws) return;
+      let row = null, lastRow = 0;
+      for (let r = 1; r <= ws.rowCount; r++) {
+        const label = normalizeHeader(ws.getCell(r, 3).value);
+        if (label) lastRow = r;
+        if (label === monthLabel) { row = r; break; }
+      }
+      let target, rowNum, templateRowNum = null;
+      const patchCells = [];
+      if (row) {
+        target = ws.getRow(row);
+        rowNum = row;
+      } else {
+        if (!lastRow) return;
+        rowNum = lastRow + 1;
+        templateRowNum = lastRow;
+        target = ws.getRow(rowNum);
+        const prev = ws.getRow(lastRow);
+        [3, 4, 5].forEach((c) => {
+          try { target.getCell(c).style = Object.assign({}, prev.getCell(c).style); } catch (e) {}
+        });
+        target.getCell(3).value = monthLabel;
+        patchCells.push({ col: "C", type: "text", value: monthLabel });
+      }
+      const empty = (v) => v === null || v === undefined || String(v).trim() === "";
+      if (mc && empty(target.getCell(4).value)) { target.getCell(4).value = mc; patchCells.push({ col: "D", type: "text", value: mc }); }
+      if (mu && empty(target.getCell(5).value)) { target.getCell(5).value = mu; patchCells.push({ col: "E", type: "text", value: mu }); }
+      // 다운로드는 원본 파일에서 바뀐 셀만 바꿔치기하는 방식이라, 시트 변경도 같은 목록에 등록해 둔다
+      if (patchCells.length && workingState.fromUpload && workingState.originalArrayBuffer) {
+        workingState.pendingPatches = workingState.pendingPatches || new Map();
+        const key = ws.name + "::ENGSYNC::" + monthLabel;
+        const prevP = workingState.pendingPatches.get(key);
+        if (prevP) {
+          patchCells.forEach((c) => {
+            const i = prevP.cells.findIndex((x) => x.col === c.col);
+            if (i >= 0) prevP.cells[i] = c; else prevP.cells.push(c);
+          });
+        } else {
+          workingState.pendingPatches.set(key, { sheetName: ws.name, rowNum: rowNum, templateRowNum: templateRowNum, cells: patchCells });
+        }
+      }
+    } catch (e) {}
+  }
   // "ENG번호" 시트에서 월(예: "8월") + 공사/현행화 구분으로 Eng 번호를 찾는다
+  // 시트에 번호가 없으면 설정에서 직접 입력한 번호를 사용한다
   function getEngNo(workbook, monthLabel, isConstruction) {
     const ws = workbook.worksheets.find((w) => w.name.trim() === "ENG번호");
-    if (!ws) return null;
-    for (let r = 1; r <= ws.rowCount; r++) {
-      const label = normalizeHeader(ws.getCell(r, 3).value); // C열: 월
-      if (label === monthLabel) {
-        const val = isConstruction
-          ? ws.getCell(r, 4).value  // D열: 공사
-          : ws.getCell(r, 5).value; // E열: 현행화
-        return val ? String(val).trim() : null;
+    if (ws) {
+      for (let r = 1; r <= ws.rowCount; r++) {
+        const label = normalizeHeader(ws.getCell(r, 3).value); // C열: 월
+        if (label === monthLabel) {
+          const val = isConstruction
+            ? ws.getCell(r, 4).value  // D열: 공사
+            : ws.getCell(r, 5).value; // E열: 현행화
+          const s = val ? String(val).trim() : "";
+          if (s) return s;
+          break;
+        }
       }
     }
-    return null;
+    return getManualEngNo(monthLabel, isConstruction);
   }
 
   // 적용 시 사용할 새 자재수량관리 워크북(서식 A)을 생성
@@ -3737,6 +3802,7 @@ document.addEventListener("DOMContentLoaded", () => {
                          depthNail > 0 || depthSticker > 0 || depthCrossing > 0;
           const constructionType = hasNew ? "공사" : "현행화";
           const engNo = getEngNo(workbook, monthLabel, hasNew) || "";
+          syncEngSheet(workbook, monthLabel);
 
           writeText(headerMap["공사/현행화"], constructionType);
           // ⚠️ ENG번호 시트에 해당 월 번호가 없으면(빈 값) 기존에 적혀 있던 Eng 번호를 지우지 않고 그대로 둔다
@@ -3831,7 +3897,7 @@ document.addEventListener("DOMContentLoaded", () => {
         if (window._engNoMissingMonth) {
           const mm = window._engNoMissingMonth;
           window._engNoMissingMonth = null;
-          alert(`"ENG번호" 시트에 ${mm} 번호가 없어서 Eng 번호는 기존 값을 그대로 두었습니다.\n필요하면 엑셀에서 직접 입력해 주세요.`);
+          alert(`"ENG번호" 시트에 ${mm} 번호가 없어서 Eng 번호는 기존 값을 그대로 두었습니다.\n필요하면 ⚙️ 설정에서 ENG 번호를 입력하거나 엑셀에서 직접 입력해 주세요.`);
         }
 
       } catch (err) {
@@ -4202,6 +4268,13 @@ document.addEventListener("DOMContentLoaded",function(){
     <input type="text" id="managerName" value="김태호" maxlength="6" placeholder="담당자 이름" style="width:100%;box-sizing:border-box;min-height:40px;padding:0 12px;border:2px solid #d0d5dd;border-radius:10px;font-size:14px;">
     <div style="font-size:10px;color:#888;margin-top:5px;line-height:1.4;">엑셀 사진대지 등에 들어가는 이름입니다. 최대 6글자, 자동 저장됩니다.</div>
 
+    <div style="font-size:12px;font-weight:700;color:#666;margin:14px 0 6px;">🔢 ENG 번호 직접 입력 (<span id="engMonthLabel"></span>)</div>
+    <div style="display:flex;gap:6px;">
+      <div style="flex:1;min-width:0;"><div style="font-size:10px;color:#777;margin-bottom:3px;">공사</div><input type="text" id="engManualC" maxlength="40" placeholder="예: T25...." autocomplete="off" style="width:100%;box-sizing:border-box;min-height:40px;padding:0 8px;border:2px solid #d0d5dd;border-radius:10px;font-size:13px;"></div>
+      <div style="flex:1;min-width:0;"><div style="font-size:10px;color:#777;margin-bottom:3px;">현행화</div><input type="text" id="engManualU" maxlength="40" placeholder="예: T25...." autocomplete="off" style="width:100%;box-sizing:border-box;min-height:40px;padding:0 8px;border:2px solid #d0d5dd;border-radius:10px;font-size:13px;"></div>
+    </div>
+    <div style="font-size:10px;color:#888;margin-top:5px;line-height:1.4;">공정파일의 "ENG번호" 시트에 이번 달 번호가 없을 때만 여기 입력한 번호가 Eng 번호에 기록됩니다. 시트에 번호가 있으면 시트 값이 우선이고, 입력한 번호는 입력한 달에만 쓰이며 달이 바뀌면 다시 입력해야 합니다.</div>
+
     <div style="font-size:12px;font-weight:700;color:#666;margin:14px 0 6px;">📷 사진 크기 (압축 정도)</div>
     <div id="photoSizeGroup" style="display:flex;gap:6px;">
       <button type="button" class="st-size" data-level="small" style="flex:1;padding:9px 2px;border:2px solid #d0d5dd;border-radius:10px;background:#fff;font-size:12px;font-weight:700;">작게<br><span style="font-weight:400;font-size:10px;color:#777;">용량 적음</span></button>
@@ -4315,7 +4388,26 @@ document.addEventListener("DOMContentLoaded",function(){
     }
     return "웹 버전 " + (t || "확인불가");
   }
+  function paintEng() {
+    const mm = (new Date().getMonth() + 1) + "월";
+    let o = null;
+    try { o = JSON.parse(localStorage.getItem("engManual") || "null"); } catch (e) {}
+    const same = o && o.m === mm;
+    document.getElementById("engMonthLabel").textContent = mm + " 기준";
+    document.getElementById("engManualC").value = same ? (o.c || "") : "";
+    document.getElementById("engManualU").value = same ? (o.u || "") : "";
+  }
+  function saveEng() {
+    const mm = (new Date().getMonth() + 1) + "월";
+    const c = document.getElementById("engManualC").value.trim();
+    const u = document.getElementById("engManualU").value.trim();
+    try {
+      if (!c && !u) localStorage.removeItem("engManual");
+      else localStorage.setItem("engManual", JSON.stringify({ m: mm, c: c, u: u }));
+    } catch (e) {}
+  }
   function openSettings() {
+    paintEng();
     paintSize();
     paintName();
     paintSave();
@@ -4328,6 +4420,10 @@ document.addEventListener("DOMContentLoaded",function(){
     const btn = document.getElementById("settingsBtn");
     if (btn) btn.addEventListener("click", openSettings);
     document.getElementById("settingsClose").addEventListener("click", closeSettings);
+    ["engManualC", "engManualU"].forEach(function (id) {
+      const el = document.getElementById(id);
+      el.addEventListener("input", saveEng); el.addEventListener("change", saveEng); el.addEventListener("blur", saveEng);
+    });
     document.getElementById("settingsOverlay").addEventListener("click", function (e) {
       if (e.target === this) closeSettings();
     });
