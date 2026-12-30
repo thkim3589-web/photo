@@ -1,6 +1,6 @@
 {
-  "name": "현장사진관리",
-  "short_name": "현장사진",
+  "name": "지중표시기",
+  "short_name": "지중표시기",
   "description": "현장 사진 촬영 및 엑셀 자동생성 시스템",
   "start_url": "./",
   "scope": "./",

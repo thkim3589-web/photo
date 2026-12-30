@@ -212,6 +212,7 @@ const CHANGELOG_LATEST = [
   { id: 59, text: "[APK 전용] 파일 저장을 다운로드/지중표시기_올해/공정자료·사진대장 폴더에 창 없이 자동 저장 (⚙️ 설정에서 '직접 선택'으로 변경 가능), 저장 후 저장 위치 안내 표시" },
   { id: 60, text: "설정에 ENG 번호 직접 입력(공사/현행화) 추가 — 공정파일 \"ENG번호\" 시트에 이번 달 번호가 없을 때 입력한 번호를 Eng 번호에 기록 (입력한 달에만 유효)" },
   { id: 61, text: "설정에 입력한 ENG 번호를 공정파일 \"ENG번호\" 시트(이번 달 행의 공사/현행화 칸)에도 함께 기록 — 이미 값이 있는 칸은 덮어쓰지 않고, 이번 달 행이 없으면 새 행 추가" },
+  { id: 62, text: "앱 이름을 '현장사진관리'에서 '지중표시기'로 변경 (저장된 자료와 저장 폴더는 그대로)" },
 ];
 
 function showUpdateNotes(notes){
@@ -1253,7 +1254,7 @@ try{
 <div class="app-container">
     
 <div class="header" style="position:relative;background:#003399;height:42px;border-radius:12px;margin-bottom:15px;display:flex;flex-direction:row;align-items:center;justify-content:space-between;padding:0 14px;overflow:hidden;">
-<div style="color:white;font-size:14px;font-weight:700;white-space:nowrap;">현장사진관리</div>
+<div style="color:white;font-size:14px;font-weight:700;white-space:nowrap;">지중표시기</div>
 <div style="color:white;font-size:11px;font-weight:700;display:flex;flex-direction:row;align-items:center;gap:3px;white-space:nowrap;">
 <span>담당자 :</span><span id="managerLabel">김태호</span>
 </div>
@@ -4100,7 +4101,7 @@ window.addEventListener("load",function(){
       document.getElementById("manageNo")?.value.trim() || "";
 
     const shareText =
-`현장사진관리
+`지중표시기
 
 관리번호 : ${manageNo}
 
@@ -4119,7 +4120,7 @@ ${manageNo}_지중 표시기 보강 작업_현장 작업사진.xlsx`;
         try{
           // 방금 저장한 파일(앱 내부 복사본)을 공유창으로 전달 (카톡/네이버 등)
           await SF.shareLastFile({
-            title:"현장사진관리",
+            title:"지중표시기",
             text:shareText,
             dialogTitle:"공유하기"
           });
@@ -4133,13 +4134,13 @@ ${manageNo}_지중 표시기 보강 작업_현장 작업사진.xlsx`;
         }
       }else if(navigator.share){
         await navigator.share({
-          title:"현장사진관리",
+          title:"지중표시기",
           text:shareText
         });
       }else{
         window.location.href =
           "mailto:?subject=" +
-          encodeURIComponent("현장사진관리") +
+          encodeURIComponent("지중표시기") +
           "&body=" +
           encodeURIComponent(shareText);
       }

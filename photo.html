@@ -745,7 +745,7 @@ try{
 <div class="app-container">
     
 <div class="header" style="position:relative;background:#003399;height:42px;border-radius:12px;margin-bottom:15px;display:flex;flex-direction:row;align-items:center;justify-content:space-between;padding:0 14px;overflow:hidden;">
-<div style="color:white;font-size:14px;font-weight:700;white-space:nowrap;">현장사진관리</div>
+<div style="color:white;font-size:14px;font-weight:700;white-space:nowrap;">지중표시기</div>
 <div style="color:white;font-size:11px;font-weight:700;display:flex;flex-direction:row;align-items:center;gap:3px;white-space:nowrap;">
 <span>담당자 :</span>
 <input type="text" id="managerName" value="김태호" maxlength="6"
@@ -2418,7 +2418,7 @@ window.addEventListener("load",function(){
       document.getElementById("manageNo")?.value.trim() || "";
 
     const shareText =
-`현장사진관리
+`지중표시기
 
 관리번호 : ${manageNo}
 
@@ -2431,13 +2431,13 @@ ${manageNo}_지중 표시기 보강 작업_현장 작업사진.xlsx`;
 
       if(navigator.share){
         await navigator.share({
-          title:"현장사진관리",
+          title:"지중표시기",
           text:shareText
         });
       }else{
         window.location.href =
           "mailto:?subject=" +
-          encodeURIComponent("현장사진관리") +
+          encodeURIComponent("지중표시기") +
           "&body=" +
           encodeURIComponent(shareText);
       }
